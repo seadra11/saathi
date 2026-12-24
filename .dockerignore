@@ -10,3 +10,5 @@
 !leaflet.js
 !leaflet.css
 !leaflet-LICENSE.txt
+!package.json
+!package-lock.json

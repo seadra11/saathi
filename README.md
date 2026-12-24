@@ -26,8 +26,8 @@ Build the Dockerfile and run one instance behind HTTPS at the domain root. Set S
 
 After assigning a booking, create an assistant link in the admin dashboard. Send it privately to the assigned assistant. Anyone holding the link can submit positions for that booking. The assistant must start sharing and leave the page open. My bookings refreshes every ten seconds. The booking card follows the latest GPS position on a Leaflet map. The circle shows GPS accuracy. Map tiles come from OpenStreetMap and require an internet connection. Open in Maps opens a snapshot. The card clears when sharing stops or a fix reaches 45 seconds old.
 
-## Render deployment
+## Free hosting
 
-[Deploy to Render](https://render.com/deploy?repo=https://github.com/amquantumleaprealestate-dotcom/saathi)
+Use the saathi branch of https://github.com/seadra11/saathi and render.yaml. Both apps run on one Render Free service. Set DATABASE_URL to the pooled TLS connection string of a dedicated Neon Free database. Set SAATHI_ADMIN_EMAIL and a unique SAATHI_ADMIN_PASSWORD (16+ characters) in Render. Keep all three values out of source control. Tables are initialized at startup.
 
-The Blueprint creates one paid Starter service with a 1 GB persistent disk for both apps. Set the admin email in lowercase and a unique password of at least 16 characters in Render. Check the quoted charges before deploying. Use the assigned HTTPS domain with /customer/ and /admin/. The new service starts without local account or booking records.
+Use /customer/ and /admin/ on the assigned HTTPS domain. Inactive instances sleep, so the first request can take longer. Accounts and bookings persist in Postgres. Sessions and temporary location shares expire on restart. Local JSON records are not uploaded. Monitor both free tier quotas.

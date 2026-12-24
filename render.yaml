@@ -2,16 +2,14 @@ services:
   - type: web
     name: saathi
     runtime: node
-    plan: starter
+    plan: free
     branch: saathi
-    buildCommand: node --check server.js && node --check sw.js && node --check install.js
+    buildCommand: npm ci --omit=dev --ignore-scripts && node --check server.js && node --check sw.js && node --check install.js
     startCommand: node server.js
     healthCheckPath: /customer/
-    disk:
-      name: saathi-data
-      mountPath: /opt/render/project/src/data
-      sizeGB: 1
     envVars:
+      - key: DATABASE_URL
+        sync: false
       - key: NODE_VERSION
         value: "24"
       - key: NODE_ENV

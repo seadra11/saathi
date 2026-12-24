@@ -39,7 +39,26 @@ const assistantContacts = [
   { name: "Neha Kapoor", phone: "+919876543212", initials: "NK" }
 ];
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+if (process.env.RENDER && !process.env.DATABASE_URL) {
+  throw Error("DATABASE_URL is required on Render; refusing ephemeral storage.");
+}
+const db = process.env.DATABASE_URL ? new (require("pg").Pool)({
+  connectionString: process.env.DATABASE_URL, max: 4, connectionTimeoutMillis: 15000
+}) : null;
+if (db) db.on("error", error => console.error("Database connection error", error.code));
+else fs.mkdirSync(DATA_DIR, { recursive: true });
+
+async function initializeDatabase() {
+  await db.query("CREATE TABLE IF NOT EXISTS saathi_users (email text PRIMARY KEY, profile jsonb NOT NULL)");
+  await db.query("CREATE TABLE IF NOT EXISTS saathi_bookings (id uuid PRIMARY KEY, customer uuid NOT NULL, details jsonb NOT NULL)");
+  await db.query("CREATE INDEX IF NOT EXISTS saathi_customer_idx ON saathi_bookings(customer)");
+}
+
+async function findBooking(id) {
+  if (!db) return readStore().bookings.find(b => b.id === id);
+  const result = await db.query("SELECT details FROM saathi_bookings WHERE id = $1", [id]);
+  return result.rows[0]?.details;
+}
 
 function readStore() {
   try {
@@ -137,7 +156,7 @@ function validString(value, maxLength) {
   return typeof value === "string" && value.trim().length > 0 && value.trim().length <= maxLength;
 }
 
-function handleApi(request, response, url) {
+async function handleApi(request, response, url) {
   if (request.method === "POST" && url.pathname === "/api/location") {
     return readBody(request).then(body => {
       pruneShares();
@@ -157,15 +176,15 @@ function handleApi(request, response, url) {
     });
   }
   if (request.method === "POST" && url.pathname === "/api/signup") {
-    return readBody(request).then((body) => {
+    return readBody(request).then(async (body) => {
       const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       const password = typeof body.password === "string" ? body.password : "";
       if (!validString(body.name, 60) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
           password.length < 8 || password.length > 200 || !validString(body.phone, 20)) {
         return send(response, 400, { error: "Enter a name, valid email, phone number and password (at least 8 characters)." });
       }
-      const store = readStore();
-      if (store.users.some((user) => user.email === email)) {
+      const store = db ? null : readStore();
+      if (store && store.users.some((user) => user.email === email)) {
         return send(response, 409, { error: "An account already exists for that email." });
       }
       const salt = crypto.randomBytes(16).toString("hex");
@@ -178,14 +197,19 @@ function handleApi(request, response, url) {
         passwordHash: hashPassword(password, salt),
         role: "customer"
       };
-      store.users.push(user);
-      writeStore(store);
+      if (db) {
+        const result = await db.query("INSERT INTO saathi_users(email, profile) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING email", [email,user]);
+        if (!result.rows.length) return send(response, 409, { error: "An account already exists for that email." });
+      } else {
+        store.users.push(user);
+        writeStore(store);
+      }
       return send(response, 201, { token: createSession(user), user: publicUser(user) });
     });
   }
 
   if (request.method === "POST" && url.pathname === "/api/login") {
-    return readBody(request).then((body) => {
+    return readBody(request).then(async (body) => {
       const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       const password = typeof body.password === "string" ? body.password : "";
       if (body.role === "admin") {
@@ -196,7 +220,9 @@ function handleApi(request, response, url) {
         const admin = { name: "Saathi Admin", email: adminEmail, role: "admin" };
         return send(response, 200, { token: createSession(admin), user: publicUser(admin) });
       }
-      const user = readStore().users.find((item) => item.email === email);
+      const user = db
+        ? (await db.query("SELECT profile FROM saathi_users WHERE email=$1", [email])).rows[0]?.profile
+        : readStore().users.find((item) => item.email === email);
       if (!user || !safeEqual(hashPassword(password, user.salt), user.passwordHash)) {
         return send(response, 401, { error: "Email or password is incorrect." });
       }
@@ -222,8 +248,8 @@ function handleApi(request, response, url) {
   const invite = url.pathname.match(/^\/api\/bookings\/([a-f0-9-]+)\/share$/i);
   if (request.method === "POST" && invite) {
     if (session.user.role !== "admin") return send(response, 403, { error: "Admin only." });
-    const booking = readStore().bookings.find(b => b.id === invite[1] && b.status === "assigned");
-    if (!booking) return send(response, 404, { error: "Assigned booking not found." });
+    const booking = await findBooking(invite[1]);
+    if (booking?.status !== "assigned") return send(response, 404, { error: "Assigned booking not found." });
     const key = crypto.randomBytes(32).toString("hex");
     const trip = [assistantContacts[booking.assistantIndex].name, booking.place, booking.date, booking.time].join(" · ");
     shares.set(booking.id, { key, trip, until: Date.now() + 4 * 3600000 });
@@ -232,10 +258,14 @@ function handleApi(request, response, url) {
 
   if (request.method === "GET" && url.pathname === "/api/bookings") {
     pruneShares();
-    const store = readStore();
-    const bookings = session.user.role === "admin"
-      ? store.bookings
-      : store.bookings.filter((booking) => booking.userId === session.user.id);
+    const admin = session.user.role === "admin";
+    let bookings;
+    if (db) {
+      const result = await db.query("SELECT details FROM saathi_bookings" + (admin ? "" : " WHERE customer=$1"), admin ? [] : [session.user.id]);
+      bookings = result.rows.map(row => row.details);
+    } else {
+      bookings = readStore().bookings.filter(b => admin || b.userId === session.user.id);
+    }
     if (session.user.role === "customer") {
       for (const booking of bookings) {
         const fix = shares.get(booking.id)?.fix;
@@ -247,14 +277,13 @@ function handleApi(request, response, url) {
 
   if (request.method === "POST" && url.pathname === "/api/bookings") {
     if (session.user.role !== "customer") return send(response, 403, { error: "Only customers can create bookings." });
-    return readBody(request).then((body) => {
+    return readBody(request).then(async (body) => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date) || !/^\d{2}:\d{2}$/.test(body.time) ||
           !validString(body.place, 100) || (body.notes && (typeof body.notes !== "string" || body.notes.length > 180))) {
         return send(response, 400, { error: "Enter a valid date, time and meeting place." });
       }
       const today = new Date().toISOString().slice(0, 10);
       if (body.date < today) return send(response, 400, { error: "Choose today or a future date." });
-      const store = readStore();
       const booking = {
         id: crypto.randomUUID(),
         userId: session.user.id,
@@ -269,8 +298,13 @@ function handleApi(request, response, url) {
         assistantIndex: null,
         createdAt: Date.now()
       };
-      store.bookings.push(booking);
-      writeStore(store);
+      if (db) {
+        await db.query("INSERT INTO saathi_bookings(id,customer,details) VALUES ($1,$2,$3)", [booking.id, booking.userId, booking]);
+      } else {
+        const store = readStore();
+        store.bookings.push(booking);
+        writeStore(store);
+      }
       return send(response, 201, { booking });
     });
   }
@@ -278,21 +312,27 @@ function handleApi(request, response, url) {
   const bookingAction = url.pathname.match(/^\/api\/bookings\/([a-f0-9-]+)$/i);
   if (request.method === "PATCH" && bookingAction) {
     if (session.user.role !== "admin") return send(response, 403, { error: "Only admins can update bookings." });
-    return readBody(request).then((body) => {
+    return readBody(request).then(async (body) => {
       if (body.status !== "assigned" && body.status !== "denied") {
         return send(response, 400, { error: "Choose assigned or denied status." });
       }
-      const store = readStore();
-      const booking = store.bookings.find((item) => item.id === bookingAction[1]);
+      const store = db ? null : readStore();
+      const booking = db ? await findBooking(bookingAction[1]) : store.bookings.find((item) => item.id === bookingAction[1]);
       if (!booking) return send(response, 404, { error: "Booking not found." });
       if (booking.status !== "pending") return send(response, 409, { error: "This booking has already been reviewed." });
       if (body.status === "assigned") {
         booking.status = "assigned";
-        booking.assistantIndex = store.bookings.filter((item) => item.status === "assigned").length % assistantContacts.length;
+        const count = db
+          ? Number((await db.query("SELECT count(*) AS total FROM saathi_bookings WHERE details->>'status'='assigned'")).rows[0].total)
+          : store.bookings.filter(item => item.status === "assigned").length;
+        booking.assistantIndex = count % assistantContacts.length;
       } else {
         booking.status = "denied";
       }
-      writeStore(store);
+      if (db) {
+        const updated = await db.query("UPDATE saathi_bookings SET details=$1 WHERE id=$2 AND details->>'status'='pending' RETURNING id", [booking, booking.id]);
+        if (!updated.rows.length) return send(response, 409, { error: "This booking has already been reviewed." });
+      } else writeStore(store);
       return send(response, 200, { booking });
     });
   }
@@ -355,6 +395,7 @@ const server = http.createServer((request, response) => {
   fs.createReadStream(path.join(__dirname, "index.html")).pipe(response);
 });
 
+function startServer() {
 server.listen(PORT, HOST, () => {
   console.log(`Saathi is available at http://localhost:${PORT}`);
   console.log(`Admin login: ${process.env.SAATHI_ADMIN_EMAIL || "admin@saathi.in"}`);
@@ -362,3 +403,9 @@ server.listen(PORT, HOST, () => {
     console.warn("Temporary local admin password:", adminPassword);
   }
 });
+}
+if (db) initializeDatabase().then(startServer).catch(error => {
+  console.error("Database initialization failed", error.code);
+  process.exit(1);
+});
+else startServer();
