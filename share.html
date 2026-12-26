@@ -21,7 +21,7 @@ button:disabled{opacity:.5}
 const [id,key] = location.hash.slice(1).split(".");
 const button = document.querySelector("button");
 const message = document.querySelector("#message");
-let active = false, timer;
+let active = false, watchId = null;
 async function send(data) {
   const response = await fetch("/api/location", {
     method:"POST", keepalive:true, headers:{"Content-Type":"application/json"},
@@ -40,21 +40,20 @@ send({info:true}).then(result => {
 function stop() {
   if (!active) return;
   active = false;
-  clearTimeout(timer);
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
   button.disabled = true;
   button.textContent = "Sharing stopped";
   message.textContent = "No more positions will be sent.";
   send({stop:true}).catch(() => message.textContent = "Stopped locally. The last position expires within 45 seconds.");
 }
 function locate() {
-  navigator.geolocation.getCurrentPosition(async position => {
+  watchId = navigator.geolocation.watchPosition(async position => {
     if (!active) return;
     const {latitude:lat, longitude:lng, accuracy} = position.coords;
     try {
       await send({lat,lng,accuracy});
-      if (!active) return;
-      message.textContent = "Shared at " + new Date().toLocaleTimeString();
-      timer = setTimeout(locate,10000);
+      if (active) message.textContent = "Shared at " + new Date().toLocaleTimeString();
     } catch (error) {
       if (!active) return;
       stop();
@@ -63,13 +62,13 @@ function locate() {
   }, error => {
     if (!active) return;
     message.textContent = error.message;
-    timer = setTimeout(locate,10000);
     if (error.code === 1) {
-      clearTimeout(timer);
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      watchId = null;
       active = false;
       button.textContent = "Try again";
     }
-  }, {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+  }, {enableHighAccuracy:true,timeout:20000,maximumAge:10000});
 }
 button.onclick = () => {
   if (active) return stop();
@@ -78,6 +77,6 @@ button.onclick = () => {
   message.textContent = "Getting your position…";
   locate();
 };
-window.addEventListener("pagehide",stop);
+// Keep sharing while the assistant switches apps or the browser backgrounds this tab.
 </script>
 </html>
