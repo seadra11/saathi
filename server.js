@@ -79,11 +79,18 @@ function writeStore(store) {
   fs.renameSync(temporaryFile, DATA_FILE);
 }
 
-function send(response, status, payload) {
+const allowedOrigins = new Set(["https://saathi-uylu.onrender.com", "capacitor://localhost", "https://localhost", "http://localhost"]);
+function corsHeaders(request) {
+  const origin = request?.headers?.origin;
+  return allowedOrigins.has(origin) ? { "Access-Control-Allow-Origin": origin, "Vary": "Origin" } : {};
+}
+
+function send(response, status, payload, request) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff"
+    "X-Content-Type-Options": "nosniff",
+    ...corsHeaders(request || response._saathiRequest)
   });
   response.end(JSON.stringify(payload));
 }
@@ -353,6 +360,16 @@ const assets = new Map([
 
 const server = http.createServer((request, response) => {
   const url = new URL(request.url, "http://localhost");
+  response._saathiRequest = request;
+  if (request.method === "OPTIONS" && url.pathname.startsWith("/api/")) {
+    response.writeHead(204, {
+      ...corsHeaders(request),
+      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Access-Control-Max-Age": "86400"
+    });
+    return response.end();
+  }
   if (request.method === "GET" && assets.has(url.pathname)) {
     response.writeHead(200, { "Content-Type": assets.get(url.pathname), "Cache-Control": "no-cache" });
     return fs.createReadStream(path.join(__dirname, url.pathname.slice(1))).pipe(response);
