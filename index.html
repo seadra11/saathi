@@ -308,9 +308,16 @@
 
       async function apiRequest(path, options) {
         var requestOptions = options || {};
+        // Use the server that delivered the dashboard. This keeps local and
+        // self-hosted customer auth working instead of sending requests to a
+        // stale hard-coded deployment URL.
+        var apiBase = location.origin;
+        if (!apiBase || apiBase === "null" || apiBase === "capacitor://localhost" || apiBase === "https://localhost") {
+          apiBase = "https://saathi-uylu.onrender.com";
+        }
         var headers = { "Content-Type": "application/json" };
         if (state.token) headers.Authorization = "Bearer " + state.token;
-        var response = await fetch(path, {
+        var response = await fetch(apiBase + path, {
           method: requestOptions.method || "GET",
           headers: headers,
           body: requestOptions.body ? JSON.stringify(requestOptions.body) : undefined
